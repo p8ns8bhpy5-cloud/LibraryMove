@@ -20,10 +20,19 @@ static void axs_librarymove_touchCtorMarker(void) {
     }
 }
 
+// 诊断期：不截断日志（崩溃重启后旧落点会被清掉），改为追加一条带时间戳的启动分隔标记。
+static void axs_librarymove_startupMarker(void) {
+    FILE *f = fopen("/var/mobile/Library/AxsLibraryMove.log", "a");
+    if (f) {
+        fprintf(f, "\n===== startup %ld =====\n", (long)time(NULL));
+        fclose(f);
+    }
+}
+
 %ctor {
     @autoreleasepool {
         axs_librarymove_touchCtorMarker();
-        axs_librarymove_resetLog();
+        axs_librarymove_startupMarker();
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             // 半只读探测成功形态：先让 SpringBoard 类注册/绑定完成，再延后 1.5s 挂菜单 hook。
