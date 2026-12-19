@@ -38,37 +38,26 @@ static NSString *axs_librarymove_bundleIDOfIconView(id self) {
 }
 
 // #5：id(*)(id, SEL, id, CGPoint)，返回 configuration。
-// 二分版：放行 orig；新建一个空配置（provider 返回空菜单，暂不加我们的项），分步落盘。
-// 用于判断崩溃在「构造 configuration」还是「生成根菜单 children」。
+// 基线回归版：回到 5.2.0-7 已验证命中形态——放行 orig，记录 self/bid/归属表 count，暂不新建配置。
+// 入口最前（orig 之前）落一条同步日志，用于区分「replacement 没被调（hook 失效）」还是「进了之后崩」。
 static id axs_librarymove_repConfig(id self, SEL _cmd, id interaction, CGPoint location) {
+    axs_librarymove_syncLog(@"[cfg] replacement entered self=%@", axs_librarymove_className(self));
     id (*orig)(id, SEL, id, CGPoint) = g_origCall[0];
     id origCfg = orig ? orig(self, _cmd, interaction, location) : nil;
     @try {
-        axs_librarymove_syncLog(@"[cfg] enter self=%@ ret=%@",
-                                axs_librarymove_className(self),
-                                axs_librarymove_className(origCfg));
         NSString *bid = axs_librarymove_bundleIDOfIconView(self);
-        axs_librarymove_syncLog(@"[cfg] bid=%@", bid ?: @"<nil>");
+        axs_librarymove_syncLog(@"[cfg] enter self=%@ bid=%@",
+                                axs_librarymove_className(self), bid ?: @"<nil>");
         if (!bid.length) {
             axs_librarymove_syncLog(@"[cfg] skip: no bundleID");
             return origCfg;
         }
-
-        axs_librarymove_syncLog(@"[cfg] before newCfg");
-        UIContextMenuConfiguration *newCfg =
-            [UIContextMenuConfiguration configurationWithIdentifier:nil
-                                                    previewProvider:nil
-                                                     actionProvider:^UIMenu * _Nullable(NSArray<UIMenuElement *> *suggested) {
-            axs_librarymove_syncLog(@"[cfg] provider invoked suggested.count=%lu",
-                                    (unsigned long)[suggested count]);
-            return [UIMenu menuWithTitle:@"" children:@[]];
-        }];
-        axs_librarymove_syncLog(@"[cfg] after newCfg ret=%@", axs_librarymove_className(newCfg));
-        return newCfg ?: origCfg;
+        NSArray *cats = [AxsLibraryMoveMap axs_librarymove_availableCategories];
+        axs_librarymove_syncLog(@"[cfg] availableCategories.count=%lu", (unsigned long)cats.count);
     } @catch (NSException *e) {
         axs_librarymove_syncLog(@"[cfg] exception: %@", e.reason);
-        return origCfg;
     }
+    return origCfg;
 }
 
 // #4：id(*)(id, SEL, id, id)，返回建议动作数组。仅放行 orig + 分段日志。

@@ -26,15 +26,19 @@ static void axs_librarymove_touchCtorMarker(void) {
         axs_librarymove_resetLog();
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
-            if (axs_librarymove_ran) return;
-            axs_librarymove_ran = YES;
-            @autoreleasepool {
-                @try {
-                    [AxsLibraryMoveMenuHook axs_librarymove_install];
-                } @catch (NSException *e) {
-                    axs_librarymove_log(@"ctor fatal: %@", e.reason);
+            // 半只读探测成功形态：先让 SpringBoard 类注册/绑定完成，再延后 1.5s 挂菜单 hook。
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                if (axs_librarymove_ran) return;
+                axs_librarymove_ran = YES;
+                @autoreleasepool {
+                    @try {
+                        [AxsLibraryMoveMenuHook axs_librarymove_install];
+                    } @catch (NSException *e) {
+                        axs_librarymove_log(@"ctor fatal: %@", e.reason);
+                    }
                 }
-            }
+            });
         });
     }
 }
