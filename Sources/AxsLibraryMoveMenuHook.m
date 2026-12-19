@@ -11,23 +11,30 @@ static IMP g_origImp = NULL;
 static void *g_origCall = NULL;
 static BOOL g_installed = NO;
 
-// 把「移动到…」子菜单挂到 configuration 的 actionProvider 上。
-static void axs_librarymove_attachMenu(id configuration, NSString *bid) {
-    if (!configuration || !bid.length) return;
+// 从 SBIconView 的 _icon ivar 取 bundleID；类别封面 pod 取不到则返回 nil。
+static NSString *axs_librarymove_bundleIDOfIconView(id self) {
+    if (![axs_librarymove_className(self) hasPrefix:@"SBIconView"]) return nil;
+    Ivar iv = class_getInstanceVariable(object_getClass(self), "_icon");
+    id icon = iv ? object_getIvar(self, iv) : nil;
+    if (!icon) return nil;
+    if (!axs_librarymove_returnsObject(object_getClass(icon), @selector(applicationBundleID), YES)) return nil;
+    return ((id(*)(id, SEL))objc_msgSend)(icon, @selector(applicationBundleID));
+}
+
+// 构造「移动到…」子菜单：每个普通分类一个 UIAction。
+static UIMenu *axs_librarymove_buildMoveMenu(NSString *bid) {
     NSArray *cats = [AxsLibraryMoveMap axs_librarymove_availableCategories];
     if (!cats.count) {
-        axs_librarymove_log(@"attach: no available categories");
-        return;
+        axs_librarymove_log(@"menu: no available categories");
+        return nil;
     }
-
     NSMutableArray<UIMenuElement *> *children = [NSMutableArray array];
     for (id cat in cats) {
         NSString *title = [AxsLibraryMoveMap axs_librarymove_displayNameOfCategory:cat] ?: @"?";
-        // 捕获 bid 与目标类别；handler 在主线程执行。
         UIAction *act = [UIAction actionWithTitle:title
-                                            image:nil
-                                     identifier:nil
-                                        handler:^(UIAction *_Nonnull action) {
+                                           image:nil
+                                      identifier:nil
+                                         handler:^(UIAction *_Nonnull action) {
             @try {
                 BOOL ok = [AxsLibraryMoveMap axs_librarymove_moveBundleID:bid toCategory:cat];
                 axs_librarymove_log(@"action: %@ -> %@ ok=%@", bid, title, ok ? @"YES" : @"NO");
@@ -38,47 +45,28 @@ static void axs_librarymove_attachMenu(id configuration, NSString *bid) {
         }];
         [children addObject:act];
     }
-
-    UIMenu *moveMenu = [[UIMenu alloc] initWithTitle:@"移动到…"
-                                                image:nil
-                                          identifier:nil
-                                             options:UIMenuOptionsDisplayInline
-                                            children:children];
-
-    UIContextMenuActionProvider original = [configuration actionProvider];
-    UIContextMenuActionProvider wrapped = ^NSArray<UIMenuElement *> * _Nullable(NSArray<UIMenuElement *> *suggested) {
-        NSMutableArray<UIMenuElement *> *out = [NSMutableArray array];
-        NSArray *origItems = original ? original(suggested) : suggested;
-        if ([origItems isKindOfClass:[NSArray class]]) [out addObjectsFromArray:origItems];
-        [out addObject:moveMenu];
-        return out;
-    };
-    [configuration setActionProvider:wrapped];
+    return [UIMenu menuWithTitle:@"移动到…" children:children];
 }
 
-// 签名：id(*)(id, SEL, id, CGPoint)，argc=4。
-static id axs_librarymove_repConfig(id self, SEL _cmd, id interaction, CGPoint location) {
-    id (*orig)(id, SEL, id, CGPoint) = g_origCall;
-    id configuration = orig ? orig(self, _cmd, interaction, location) : nil;
+// 签名：id(*)(id, SEL, id, id)，argc=4，返回建议动作数组。
+static id axs_librarymove_repOverride(id self, SEL _cmd, id interaction, id configuration) {
+    id (*orig)(id, SEL, id, id) = g_origCall;
+    id origArr = orig ? orig(self, _cmd, interaction, configuration) : nil;
     @try {
-        NSString *clsName = axs_librarymove_className(self);
-        if (![clsName hasPrefix:@"SBIconView"]) return configuration;
+        NSString *bid = axs_librarymove_bundleIDOfIconView(self);
+        if (!bid.length) return origArr;
 
-        Ivar iv = class_getInstanceVariable(object_getClass(self), "_icon");
-        id icon = iv ? object_getIvar(self, iv) : nil;
-        if (!icon) return configuration;
+        UIMenu *moveMenu = axs_librarymove_buildMoveMenu(bid);
+        if (!moveMenu) return origArr;
 
-        NSString *bid = nil;
-        if (axs_librarymove_returnsObject(object_getClass(icon), @selector(applicationBundleID), YES)) {
-            bid = ((id(*)(id, SEL))objc_msgSend)(icon, @selector(applicationBundleID));
-        }
-        if (!bid.length) return configuration;
-
-        axs_librarymove_attachMenu(configuration, bid);
+        NSMutableArray<UIMenuElement *> *out = [NSMutableArray array];
+        if ([origArr isKindOfClass:[NSArray class]]) [out addObjectsFromArray:origArr];
+        [out addObject:moveMenu];
+        return out;
     } @catch (NSException *e) {
         axs_librarymove_log(@"menu hook exception: %@", e.reason);
+        return origArr;
     }
-    return configuration;
 }
 
 @implementation AxsLibraryMoveMenuHook
@@ -87,7 +75,7 @@ static id axs_librarymove_repConfig(id self, SEL _cmd, id interaction, CGPoint l
     if (g_installed) return;
     @try {
         Class cls = NSClassFromString(@"SBIconView");
-        SEL sel = NSSelectorFromString(@"contextMenuInteraction:configurationForMenuAtLocation:");
+        SEL sel = NSSelectorFromString(@"_contextMenuInteraction:overrideSuggestedActionsForConfiguration:");
         if (!cls) { axs_librarymove_log(@"menu: SBIconView missing"); return; }
         Method m = class_getInstanceMethod(cls, sel);
         if (!m) { axs_librarymove_log(@"menu: method missing"); return; }
@@ -95,7 +83,7 @@ static id axs_librarymove_repConfig(id self, SEL _cmd, id interaction, CGPoint l
         unsigned argc = method_getNumberOfArguments(m);
         const char *enc = method_getTypeEncoding(m);
         BOOL sigOK = enc && enc[0] == '@' && argc == 4 &&
-                      strstr(enc, "@16") && strstr(enc, "{CGPoint");
+                      strstr(enc, "@16") && strstr(enc, "@24");
         if (!sigOK) {
             axs_librarymove_log(@"menu: signature mismatch argc=%u enc=%s", argc, enc ? enc : "?");
             return;
@@ -103,9 +91,9 @@ static id axs_librarymove_repConfig(id self, SEL _cmd, id interaction, CGPoint l
 
         g_origImp = method_getImplementation(m);
         g_origCall = (void *)g_origImp;
-        method_setImplementation(m, (IMP)axs_librarymove_repConfig);
+        method_setImplementation(m, (IMP)axs_librarymove_repOverride);
         g_installed = YES;
-        axs_librarymove_log(@"menu: hooked contextMenuInteraction:configurationForMenuAtLocation:");
+        axs_librarymove_log(@"menu: hooked _contextMenuInteraction:overrideSuggestedActionsForConfiguration:");
     } @catch (NSException *e) {
         axs_librarymove_log(@"menu install exception: %@", e.reason);
     }
