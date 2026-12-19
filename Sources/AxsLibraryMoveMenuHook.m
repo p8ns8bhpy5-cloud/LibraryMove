@@ -38,7 +38,8 @@ static NSString *axs_librarymove_bundleIDOfIconView(id self) {
 }
 
 // #5：id(*)(id, SEL, id, CGPoint)，返回 configuration。
-// 分段诊断版：放行 orig；记录 self 类 / bid / 归属表读取结果；本轮暂不新建配置，先定位崩溃段。
+// 二分版：放行 orig；新建一个空配置（provider 返回空菜单，暂不加我们的项），分步落盘。
+// 用于判断崩溃在「构造 configuration」还是「生成根菜单 children」。
 static id axs_librarymove_repConfig(id self, SEL _cmd, id interaction, CGPoint location) {
     id (*orig)(id, SEL, id, CGPoint) = g_origCall[0];
     id origCfg = orig ? orig(self, _cmd, interaction, location) : nil;
@@ -52,13 +53,22 @@ static id axs_librarymove_repConfig(id self, SEL _cmd, id interaction, CGPoint l
             axs_librarymove_syncLog(@"[cfg] skip: no bundleID");
             return origCfg;
         }
-        NSArray *cats = [AxsLibraryMoveMap axs_librarymove_availableCategories];
-        axs_librarymove_syncLog(@"[cfg] availableCategories.count=%lu", (unsigned long)cats.count);
-        // 诊断阶段：暂不构造菜单，直接放行原配置。
+
+        axs_librarymove_syncLog(@"[cfg] before newCfg");
+        UIContextMenuConfiguration *newCfg =
+            [UIContextMenuConfiguration configurationWithIdentifier:nil
+                                                    previewProvider:nil
+                                                     actionProvider:^UIMenu * _Nullable(NSArray<UIMenuElement *> *suggested) {
+            axs_librarymove_syncLog(@"[cfg] provider invoked suggested.count=%lu",
+                                    (unsigned long)[suggested count]);
+            return [UIMenu menuWithTitle:@"" children:@[]];
+        }];
+        axs_librarymove_syncLog(@"[cfg] after newCfg ret=%@", axs_librarymove_className(newCfg));
+        return newCfg ?: origCfg;
     } @catch (NSException *e) {
         axs_librarymove_syncLog(@"[cfg] exception: %@", e.reason);
+        return origCfg;
     }
-    return origCfg;
 }
 
 // #4：id(*)(id, SEL, id, id)，返回建议动作数组。仅放行 orig + 分段日志。
