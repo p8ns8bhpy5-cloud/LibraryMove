@@ -7,8 +7,8 @@
 #import <objc/message.h>
 #include <string.h>
 
-// 0 = configurationForMenuAtLocation:（产 configuration）
-// 1 = overrideSuggestedActionsForConfiguration:（建议动作覆盖数组）
+// 0 = configurationForMenuAtLocation:（产 configuration，主注入点，对齐 Lynx）
+// 1 = overrideSuggestedActionsForConfiguration:（建议动作覆盖数组，仅诊断记录）
 static IMP g_origImp[2] = { NULL, NULL };
 static void *g_origCall[2] = { NULL, NULL };
 
@@ -22,8 +22,7 @@ static NSString *axs_librarymove_bundleIDOfIconView(id self) {
     return ((id(*)(id, SEL))objc_msgSend)(icon, @selector(applicationBundleID));
 }
 
-// 只读 dump configuration 的 ivar / property / KVC，定位 actionProvider block 存放位置。
-// 只取类名与类型编码，不向 block 发消息，避免野指针。
+// 只读 dump configuration 的 ivar / property / KVC，定位 actionProvider 存放位置。
 static void axs_librarymove_dumpConfig(id configuration) {
     if (!configuration) { axs_librarymove_log(@"[dump] config=nil"); return; }
     Class cls = object_getClass(configuration);
@@ -48,15 +47,6 @@ static void axs_librarymove_dumpConfig(id configuration) {
                             val ? axs_librarymove_className(val) : @"<nil>");
     }
     if (ivars) free(ivars);
-
-    for (NSString *key in @[ @"actionProvider", @"_actionProvider" ]) {
-        @try {
-            id v = [configuration valueForKey:key];
-            axs_librarymove_log(@"[dump]   KVC %@ = %@", key, v ? axs_librarymove_className(v) : @"<nil>");
-        } @catch (NSException *e) {
-            axs_librarymove_log(@"[dump]   KVC %@ fail: %@", key, e.reason);
-        }
-    }
 }
 
 // 构造「移动到…」子菜单：每个普通分类一个 UIAction。
@@ -85,22 +75,46 @@ static UIMenu *axs_librarymove_buildMoveMenu(NSString *bid) {
     return [UIMenu menuWithTitle:@"移动到…" children:children];
 }
 
-// #5：id(*)(id, SEL, id, CGPoint)，返回 configuration。只读诊断，不包装。
+// #5：id(*)(id, SEL, id, CGPoint)，返回 configuration。
+// 放行 orig 拿原配置，读取 identifier；新建配置，actionProvider 合并系统 suggestedActions 与移动子菜单。
 static id axs_librarymove_repConfig(id self, SEL _cmd, id interaction, CGPoint location) {
     id (*orig)(id, SEL, id, CGPoint) = g_origCall[0];
-    id configuration = orig ? orig(self, _cmd, interaction, location) : nil;
+    id origCfg = orig ? orig(self, _cmd, interaction, location) : nil;
     @try {
         NSString *bid = axs_librarymove_bundleIDOfIconView(self);
         axs_librarymove_log(@"[cfg] HIT self=%@ bid=%@",
                             axs_librarymove_className(self), bid ?: @"<nil>");
-        axs_librarymove_dumpConfig(configuration);
+        axs_librarymove_dumpConfig(origCfg);
+        if (!bid.length) return origCfg;
+
+        UIMenu *moveMenu = axs_librarymove_buildMoveMenu(bid);
+        if (!moveMenu) return origCfg;
+
+        id identifier = nil;
+        if ([origCfg respondsToSelector:@selector(identifier)]) {
+            identifier = [origCfg performSelector:@selector(identifier)];
+        }
+        Class cfgCls = NSClassFromString(@"UIContextMenuConfiguration");
+        if (!cfgCls) return origCfg;
+
+        UIMenu *_Nullable(^provider)(NSArray<UIMenuElement *> *) = ^UIMenu * _Nullable(NSArray<UIMenuElement *> *suggested) {
+            NSMutableArray<UIMenuElement *> *children = [NSMutableArray array];
+            if ([suggested isKindOfClass:[NSArray class]]) [children addObjectsFromArray:suggested];
+            [children addObject:moveMenu];
+            return [UIMenu menuWithTitle:@"" children:children];
+        };
+        id newCfg = ((id(*)(id, SEL, id, id, id))objc_msgSend)(
+            cfgCls, @selector(configurationWithIdentifier:previewProvider:actionProvider:),
+            identifier, nil, provider);
+        axs_librarymove_log(@"[cfg] new config=%@", axs_librarymove_className(newCfg));
+        return newCfg ?: origCfg;
     } @catch (NSException *e) {
         axs_librarymove_log(@"[cfg] exception: %@", e.reason);
+        return origCfg;
     }
-    return configuration;
 }
 
-// #4：id(*)(id, SEL, id, id)，返回建议动作数组。记录 origArr，对照追加。
+// #4：id(*)(id, SEL, id, id)，返回建议动作数组。仅诊断记录，不改返回。
 static id axs_librarymove_repOverride(id self, SEL _cmd, id interaction, id configuration) {
     id (*orig)(id, SEL, id, id) = g_origCall[1];
     id origArr = orig ? orig(self, _cmd, interaction, configuration) : nil;
@@ -110,22 +124,10 @@ static id axs_librarymove_repOverride(id self, SEL _cmd, id interaction, id conf
         axs_librarymove_log(@"[ovr] HIT self=%@ bid=%@ origArr=%@ count=%lu",
                             axs_librarymove_className(self), bid ?: @"<nil>",
                             axs_librarymove_className(origArr), (unsigned long)cnt);
-        if ([origArr isKindOfClass:[NSArray class]]) {
-            for (id el in (NSArray *)origArr) {
-                axs_librarymove_log(@"[ovr]   elem %@", axs_librarymove_className(el));
-            }
-        }
-        if (!bid.length) return origArr;
-        UIMenu *moveMenu = axs_librarymove_buildMoveMenu(bid);
-        if (!moveMenu) return origArr;
-        NSMutableArray<UIMenuElement *> *out = [NSMutableArray array];
-        if ([origArr isKindOfClass:[NSArray class]]) [out addObjectsFromArray:origArr];
-        [out addObject:moveMenu];
-        return out;
     } @catch (NSException *e) {
         axs_librarymove_log(@"[ovr] exception: %@", e.reason);
-        return origArr;
     }
+    return origArr;
 }
 
 static void axs_librarymove_installOne(Class cls, SEL sel, int index, BOOL isPoint) {
