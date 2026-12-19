@@ -38,26 +38,58 @@ static NSString *axs_librarymove_bundleIDOfIconView(id self) {
 }
 
 // #5：id(*)(id, SEL, id, CGPoint)，返回 configuration。
-// 基线回归版：回到 5.2.0-7 已验证命中形态——放行 orig，记录 self/bid/归属表 count，暂不新建配置。
-// 入口最前（orig 之前）落一条同步日志，用于区分「replacement 没被调（hook 失效）」还是「进了之后崩」。
+// 基线已确认 orig 调用 / bid 读取 / 归属表枚举安全；在此之上构造「移动到…」类别子菜单。
+// 分步同步落盘定位崩溃点；handler 内仅做内存改写 + 日志，暂不做 UI 刷新与持久化。
 static id axs_librarymove_repConfig(id self, SEL _cmd, id interaction, CGPoint location) {
     axs_librarymove_syncLog(@"[cfg] replacement entered self=%@", axs_librarymove_className(self));
     id (*orig)(id, SEL, id, CGPoint) = g_origCall[0];
     id origCfg = orig ? orig(self, _cmd, interaction, location) : nil;
     @try {
         NSString *bid = axs_librarymove_bundleIDOfIconView(self);
-        axs_librarymove_syncLog(@"[cfg] enter self=%@ bid=%@",
-                                axs_librarymove_className(self), bid ?: @"<nil>");
         if (!bid.length) {
             axs_librarymove_syncLog(@"[cfg] skip: no bundleID");
             return origCfg;
         }
+        axs_librarymove_syncLog(@"[cfg] bid=%@", bid);
+
         NSArray *cats = [AxsLibraryMoveMap axs_librarymove_availableCategories];
         axs_librarymove_syncLog(@"[cfg] availableCategories.count=%lu", (unsigned long)cats.count);
+        if (!cats.count) return origCfg;
+
+        NSMutableArray<UIAction *> *actions = [NSMutableArray array];
+        NSString *bidCopy = [bid copy];
+        for (id cat in cats) {
+            NSString *title = [AxsLibraryMoveMap axs_librarymove_displayNameOfCategory:cat];
+            if (!title.length) title = @"未命名";
+            id catKey = cat;
+            UIAction *action = [UIAction actionWithTitle:title image:nil identifier:nil
+                handler:^(UIAction *_Nonnull action) {
+                @try {
+                    axs_librarymove_syncLog(@"[move] tap bid=%@ cat=%@", bidCopy, axs_librarymove_desc(catKey));
+                    [AxsLibraryMoveMap axs_librarymove_moveBundleID:bidCopy toCategory:catKey];
+                } @catch (NSException *e) {
+                    axs_librarymove_syncLog(@"[move] exception: %@", e.reason);
+                }
+            }];
+            [actions addObject:action];
+        }
+        UIMenu *moveMenu = [UIMenu menuWithTitle:@"移动到…" children:actions];
+        axs_librarymove_syncLog(@"[cfg] actions built count=%lu", (unsigned long)actions.count);
+
+        UIContextMenuConfiguration *newCfg =
+            [UIContextMenuConfiguration configurationWithIdentifier:nil
+                                                    previewProvider:nil
+                                                     actionProvider:^UIMenu * _Nullable(NSArray<UIMenuElement *> *suggested) {
+            axs_librarymove_syncLog(@"[cfg] provider invoked suggested.count=%lu",
+                                    (unsigned long)[suggested count]);
+            return moveMenu;
+        }];
+        axs_librarymove_syncLog(@"[cfg] after newCfg ret=%@", axs_librarymove_className(newCfg));
+        return newCfg ?: origCfg;
     } @catch (NSException *e) {
         axs_librarymove_syncLog(@"[cfg] exception: %@", e.reason);
+        return origCfg;
     }
-    return origCfg;
 }
 
 // #4：id(*)(id, SEL, id, id)，返回建议动作数组。仅放行 orig + 分段日志。
