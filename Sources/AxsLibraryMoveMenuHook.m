@@ -6,11 +6,26 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #include <string.h>
+#include <stdarg.h>
 
 // 0 = configurationForMenuAtLocation:（产 configuration）
 // 1 = overrideSuggestedActionsForConfiguration:（建议动作覆盖数组）
 static IMP g_origImp[2] = { NULL, NULL };
 static void *g_origCall[2] = { NULL, NULL };
+
+// 同步落盘诊断（不走异步队列，崩溃前最后一段能留下落点）。
+static void axs_librarymove_syncLog(NSString *format, ...) {
+    if (!format) return;
+    va_list ap;
+    va_start(ap, format);
+    NSString *msg = [[NSString alloc] initWithFormat:format arguments:ap];
+    va_end(ap);
+    FILE *f = fopen("/var/mobile/Library/AxsLibraryMove.log", "a");
+    if (f) {
+        fprintf(f, "%s\n", [msg UTF8String]);
+        fclose(f);
+    }
+}
 
 // 从 SBIconView 的 _icon ivar 取 bundleID；类别封面 pod 取不到则返回 nil。
 static NSString *axs_librarymove_bundleIDOfIconView(id self) {
@@ -22,73 +37,42 @@ static NSString *axs_librarymove_bundleIDOfIconView(id self) {
     return ((id(*)(id, SEL))objc_msgSend)(icon, @selector(applicationBundleID));
 }
 
-// 构造「移动到…」子菜单：每个普通分类一个 UIAction。归属表读取失败则返回 nil（不挂菜单）。
-static UIMenu *axs_librarymove_buildMoveMenu(NSString *bid) {
-    NSArray *cats = [AxsLibraryMoveMap axs_librarymove_availableCategories];
-    if (!cats.count) {
-        axs_librarymove_log(@"menu: no available categories");
-        return nil;
-    }
-    NSMutableArray<UIMenuElement *> *children = [NSMutableArray array];
-    for (id cat in cats) {
-        NSString *title = [AxsLibraryMoveMap axs_librarymove_displayNameOfCategory:cat] ?: @"?";
-        UIAction *act = [UIAction actionWithTitle:title
-                                           image:nil
-                                      identifier:nil
-                                         handler:^(UIAction *_Nonnull action) {
-            @try {
-                BOOL ok = [AxsLibraryMoveMap axs_librarymove_moveBundleID:bid toCategory:cat];
-                axs_librarymove_log(@"action: %@ -> %@ ok=%@", bid, title, ok ? @"YES" : @"NO");
-            } @catch (NSException *e) {
-                axs_librarymove_log(@"action exception: %@", e.reason);
-            }
-        }];
-        [children addObject:act];
-    }
-    return [UIMenu menuWithTitle:@"移动到…" children:children];
-}
-
 // #5：id(*)(id, SEL, id, CGPoint)，返回 configuration。
-// 放行 orig 取原配置；仅对带 bundleID 的 SBIconView，新建配置，actionProvider 合并系统 suggestedActions 与移动子菜单。
-// 不遍历 configuration 私有 ivar；block 内联作构造器参数，由 ARC 管理堆拷贝。
+// 分段诊断版：放行 orig；记录 self 类 / bid / 归属表读取结果；本轮暂不新建配置，先定位崩溃段。
 static id axs_librarymove_repConfig(id self, SEL _cmd, id interaction, CGPoint location) {
     id (*orig)(id, SEL, id, CGPoint) = g_origCall[0];
     id origCfg = orig ? orig(self, _cmd, interaction, location) : nil;
     @try {
+        axs_librarymove_syncLog(@"[cfg] enter self=%@ ret=%@",
+                                axs_librarymove_className(self),
+                                axs_librarymove_className(origCfg));
         NSString *bid = axs_librarymove_bundleIDOfIconView(self);
-        if (!bid.length) return origCfg;
-
-        UIMenu *moveMenu = axs_librarymove_buildMoveMenu(bid);
-        if (!moveMenu) return origCfg;
-
-        UIContextMenuConfiguration *newCfg =
-            [UIContextMenuConfiguration configurationWithIdentifier:nil
-                                                    previewProvider:nil
-                                                     actionProvider:^UIMenu * _Nullable(NSArray<UIMenuElement *> *suggested) {
-            NSMutableArray<UIMenuElement *> *children = [NSMutableArray array];
-            if ([suggested isKindOfClass:[NSArray class]]) [children addObjectsFromArray:suggested];
-            [children addObject:moveMenu];
-            return [UIMenu menuWithTitle:@"" children:children];
-        }];
-        return newCfg ?: origCfg;
+        axs_librarymove_syncLog(@"[cfg] bid=%@", bid ?: @"<nil>");
+        if (!bid.length) {
+            axs_librarymove_syncLog(@"[cfg] skip: no bundleID");
+            return origCfg;
+        }
+        NSArray *cats = [AxsLibraryMoveMap axs_librarymove_availableCategories];
+        axs_librarymove_syncLog(@"[cfg] availableCategories.count=%lu", (unsigned long)cats.count);
+        // 诊断阶段：暂不构造菜单，直接放行原配置。
     } @catch (NSException *e) {
-        axs_librarymove_log(@"[cfg] exception: %@", e.reason);
-        return origCfg;
+        axs_librarymove_syncLog(@"[cfg] exception: %@", e.reason);
     }
+    return origCfg;
 }
 
-// #4：id(*)(id, SEL, id, id)，返回建议动作数组。仅放行 orig + 命中日志。
+// #4：id(*)(id, SEL, id, id)，返回建议动作数组。仅放行 orig + 分段日志。
 static id axs_librarymove_repOverride(id self, SEL _cmd, id interaction, id configuration) {
     id (*orig)(id, SEL, id, id) = g_origCall[1];
     id origArr = orig ? orig(self, _cmd, interaction, configuration) : nil;
     @try {
         NSString *bid = axs_librarymove_bundleIDOfIconView(self);
         NSUInteger cnt = [origArr isKindOfClass:[NSArray class]] ? [(NSArray *)origArr count] : 0;
-        axs_librarymove_log(@"[ovr] HIT self=%@ bid=%@ origArr=%@ count=%lu",
-                            axs_librarymove_className(self), bid ?: @"<nil>",
-                            axs_librarymove_className(origArr), (unsigned long)cnt);
+        axs_librarymove_syncLog(@"[ovr] enter self=%@ bid=%@ origArr=%@ count=%lu",
+                                axs_librarymove_className(self), bid ?: @"<nil>",
+                                axs_librarymove_className(origArr), (unsigned long)cnt);
     } @catch (NSException *e) {
-        axs_librarymove_log(@"[ovr] exception: %@", e.reason);
+        axs_librarymove_syncLog(@"[ovr] exception: %@", e.reason);
     }
     return origArr;
 }
