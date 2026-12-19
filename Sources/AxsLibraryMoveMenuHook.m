@@ -56,33 +56,16 @@ static id axs_librarymove_repConfig(id self, SEL _cmd, id interaction, CGPoint l
         axs_librarymove_syncLog(@"[cfg] availableCategories.count=%lu", (unsigned long)cats.count);
         if (!cats.count) return origCfg;
 
-        NSMutableArray<UIAction *> *actions = [NSMutableArray array];
-        NSString *bidCopy = [bid copy];
-        for (id cat in cats) {
-            NSString *title = [AxsLibraryMoveMap axs_librarymove_displayNameOfCategory:cat];
-            if (!title.length) title = @"Untitled";
-            id catKey = cat;
-            UIAction *action = [UIAction actionWithTitle:title image:nil identifier:nil
-                handler:^(UIAction *_Nonnull action) {
-                @try {
-                    axs_librarymove_syncLog(@"[move] tap bid=%@ cat=%@", bidCopy, axs_librarymove_desc(catKey));
-                    [AxsLibraryMoveMap axs_librarymove_moveBundleID:bidCopy toCategory:catKey];
-                } @catch (NSException *e) {
-                    axs_librarymove_syncLog(@"[move] exception: %@", e.reason);
-                }
-            }];
-            [actions addObject:action];
-        }
-        UIMenu *moveMenu = [UIMenu menuWithTitle:@"Move to" children:actions];
-        axs_librarymove_syncLog(@"[cfg] actions built count=%lu", (unsigned long)actions.count);
-
+        // 二分版：空配置——只新建返回空菜单的 configuration，不建 UIAction、不循环、不捕获外部对象。
+        // 隔离「新建 configuration / actionProvider block 本身」与「菜单 action 构造」哪段崩溃。
+        axs_librarymove_syncLog(@"[cfg] before newCfg (empty)");
         UIContextMenuConfiguration *newCfg =
             [UIContextMenuConfiguration configurationWithIdentifier:nil
                                                     previewProvider:nil
                                                      actionProvider:^UIMenu * _Nullable(NSArray<UIMenuElement *> *suggested) {
             axs_librarymove_syncLog(@"[cfg] provider invoked suggested.count=%lu",
                                     (unsigned long)[suggested count]);
-            return moveMenu;
+            return [UIMenu menuWithTitle:@"" children:@[]];
         }];
         axs_librarymove_syncLog(@"[cfg] after newCfg ret=%@", axs_librarymove_className(newCfg));
         return newCfg ?: origCfg;
