@@ -1,4 +1,5 @@
 #import "AxsLibraryMoveMenuHook.h"
+#import "AxsLibraryMoveMap.h"
 #import "AxsLibraryMoveRuntime.h"
 #import "AxsLibraryMoveLog.h"
 #import <UIKit/UIKit.h>
@@ -21,23 +22,62 @@ static NSString *axs_librarymove_bundleIDOfIconView(id self) {
     return ((id(*)(id, SEL))objc_msgSend)(icon, @selector(applicationBundleID));
 }
 
-// #5：id(*)(id, SEL, id, CGPoint)，返回 configuration。当前为止血二分版：只放行 orig + 命中日志，
-// 不读 configuration 内部 ivar、不新建配置、不访问归属表。
-static id axs_librarymove_repConfig(id self, SEL _cmd, id interaction, CGPoint location) {
-    id (*orig)(id, SEL, id, CGPoint) = g_origCall[0];
-    id ret = orig ? orig(self, _cmd, interaction, location) : nil;
-    @try {
-        NSString *bid = axs_librarymove_bundleIDOfIconView(self);
-        axs_librarymove_log(@"[cfg] HIT self=%@ bid=%@ ret=%@",
-                            axs_librarymove_className(self), bid ?: @"<nil>",
-                            axs_librarymove_className(ret));
-    } @catch (NSException *e) {
-        axs_librarymove_log(@"[cfg] exception: %@", e.reason);
+// 构造「移动到…」子菜单：每个普通分类一个 UIAction。归属表读取失败则返回 nil（不挂菜单）。
+static UIMenu *axs_librarymove_buildMoveMenu(NSString *bid) {
+    NSArray *cats = [AxsLibraryMoveMap axs_librarymove_availableCategories];
+    if (!cats.count) {
+        axs_librarymove_log(@"menu: no available categories");
+        return nil;
     }
-    return ret;
+    NSMutableArray<UIMenuElement *> *children = [NSMutableArray array];
+    for (id cat in cats) {
+        NSString *title = [AxsLibraryMoveMap axs_librarymove_displayNameOfCategory:cat] ?: @"?";
+        UIAction *act = [UIAction actionWithTitle:title
+                                           image:nil
+                                      identifier:nil
+                                         handler:^(UIAction *_Nonnull action) {
+            @try {
+                BOOL ok = [AxsLibraryMoveMap axs_librarymove_moveBundleID:bid toCategory:cat];
+                axs_librarymove_log(@"action: %@ -> %@ ok=%@", bid, title, ok ? @"YES" : @"NO");
+            } @catch (NSException *e) {
+                axs_librarymove_log(@"action exception: %@", e.reason);
+            }
+        }];
+        [children addObject:act];
+    }
+    return [UIMenu menuWithTitle:@"移动到…" children:children];
 }
 
-// #4：id(*)(id, SEL, id, id)，返回建议动作数组。只放行 orig + 命中日志。
+// #5：id(*)(id, SEL, id, CGPoint)，返回 configuration。
+// 放行 orig 取原配置；仅对带 bundleID 的 SBIconView，新建配置，actionProvider 合并系统 suggestedActions 与移动子菜单。
+// 不遍历 configuration 私有 ivar；block 内联作构造器参数，由 ARC 管理堆拷贝。
+static id axs_librarymove_repConfig(id self, SEL _cmd, id interaction, CGPoint location) {
+    id (*orig)(id, SEL, id, CGPoint) = g_origCall[0];
+    id origCfg = orig ? orig(self, _cmd, interaction, location) : nil;
+    @try {
+        NSString *bid = axs_librarymove_bundleIDOfIconView(self);
+        if (!bid.length) return origCfg;
+
+        UIMenu *moveMenu = axs_librarymove_buildMoveMenu(bid);
+        if (!moveMenu) return origCfg;
+
+        UIContextMenuConfiguration *newCfg =
+            [UIContextMenuConfiguration configurationWithIdentifier:nil
+                                                    previewProvider:nil
+                                                     actionProvider:^UIMenu * _Nullable(NSArray<UIMenuElement *> *suggested) {
+            NSMutableArray<UIMenuElement *> *children = [NSMutableArray array];
+            if ([suggested isKindOfClass:[NSArray class]]) [children addObjectsFromArray:suggested];
+            [children addObject:moveMenu];
+            return [UIMenu menuWithTitle:@"" children:children];
+        }];
+        return newCfg ?: origCfg;
+    } @catch (NSException *e) {
+        axs_librarymove_log(@"[cfg] exception: %@", e.reason);
+        return origCfg;
+    }
+}
+
+// #4：id(*)(id, SEL, id, id)，返回建议动作数组。仅放行 orig + 命中日志。
 static id axs_librarymove_repOverride(id self, SEL _cmd, id interaction, id configuration) {
     id (*orig)(id, SEL, id, id) = g_origCall[1];
     id origArr = orig ? orig(self, _cmd, interaction, configuration) : nil;
