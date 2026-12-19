@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "name": "LibraryMove",
+  "id": "librarymove",
+  "display_name": "资源库整理",
+  "class_prefix": "AxsLibraryMove",
+  "symbol_prefix": "axs_librarymove",
+  "package": "com.axs.librarymove",
+  "bundle": "com.apple.springboard",
+  "sdk_version": "16.5",
+  "minimum_ios": "15.0",
+  "preferences": false,
+  "slider": false,
+  "github_actions": true
+}

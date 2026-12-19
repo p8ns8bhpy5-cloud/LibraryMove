@@ -1,0 +1,66 @@
+#!/bin/sh
+# LibraryMove（资源库整理）安装后脚本。
+# 本插件只注入 SpringBoard，不涉及守护进程。
+# 故意不 killall SpringBoard：Sileo 安装完成后手动注销一次即可加载新 dylib。
+# 任何一步失败都不阻塞安装（最后 exit 0）。
+#
+# 安装布局（与同机 iPhone13/iOS17/NathanLR+ElleKit 验证过的普通 SB tweak 一致）：
+#   deb 实体只放在传统目录
+#     /var/jb/Library/MobileSubstrate/DynamicLibraries/
+#   NathanLR/ElleKit 真机实际扫描的是
+#     /var/jb/usr/lib/TweakInject/
+#   本脚本在安装后把同一份 dylib + filter 复制到 TweakInject；
+#   为什么不直接打进 deb：data.tar 硬编码 TweakInject 深层文件会因缺多层父目录
+#   条目导致 dpkg 解压报 “unable to create ... No such file or directory”，包停在
+#   unpacked。运行时复制不经过 dpkg 文件清单，可安全处理目录不存在 / 目录为符号链接。
+
+JBROOT=""
+for c in /var/jb ""; do
+    if [ -d "$c/Library/MobileSubstrate/DynamicLibraries" ] || [ -d "$c/usr/lib/TweakInject" ]; then
+        JBROOT="$c"
+        break
+    fi
+done
+
+if [ -n "$JBROOT" ]; then
+    DL="$JBROOT/Library/MobileSubstrate/DynamicLibraries"
+    TI="$JBROOT/usr/lib/TweakInject"
+
+    chmod 0755 "$DL/AxsLibraryMove.dylib" 2>/dev/null || true
+    chmod 0644 "$DL/AxsLibraryMove.plist" 2>/dev/null || true
+
+    if [ -d "$DL" ]; then
+        mkdir -p "$TI" 2>/dev/null || true
+        if [ -d "$TI" ]; then
+            for f in "$DL/AxsLibraryMove.dylib" "$DL/AxsLibraryMove.plist"; do
+                [ -f "$f" ] || continue
+                cp -f "$f" "$TI/" 2>/dev/null || true
+                case "$(basename "$f")" in
+                    AxsLibraryMove.dylib) chmod 0755 "$TI/AxsLibraryMove.dylib" 2>/dev/null || true ;;
+                    *.plist)               chmod 0644 "$TI/AxsLibraryMove.plist" 2>/dev/null || true ;;
+                esac
+            done
+        fi
+    fi
+fi
+
+INSTALL_LOG="/var/mobile/Library/AxsLibraryMove.install.log"
+{
+    echo "===== LibraryMove postinst $(date) ====="
+    echo "JBROOT=[$JBROOT]"
+    echo "DL=$JBROOT/Library/MobileSubstrate/DynamicLibraries"
+    echo "TI=$JBROOT/usr/lib/TweakInject"
+    for p in "$JBROOT/Library/MobileSubstrate/DynamicLibraries/AxsLibraryMove.dylib" \
+             "$JBROOT/Library/MobileSubstrate/DynamicLibraries/AxsLibraryMove.plist" \
+             "$JBROOT/usr/lib/TweakInject/AxsLibraryMove.dylib" \
+             "$JBROOT/usr/lib/TweakInject/AxsLibraryMove.plist"; do
+        if [ -e "$p" ]; then
+            echo "OK   $p ($(stat -f%z "$p" 2>/dev/null || stat -c%s "$p" 2>/dev/null) bytes)"
+        else
+            echo "MISS $p"
+        fi
+    done
+} >> "$INSTALL_LOG" 2>/dev/null || true
+chmod 0666 "$INSTALL_LOG" 2>/dev/null || true
+
+exit 0

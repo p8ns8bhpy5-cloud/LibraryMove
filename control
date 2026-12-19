@@ -1,0 +1,9 @@
+Package: com.axs.librarymove
+Name: 资源库整理
+Version: 5.2.0
+Architecture: iphoneos-arm64
+Description: 资源库内跨分类移动 App 的整理插件
+Maintainer: Axs
+Author: Axs
+Section: Axs-Tweaks
+Depends: mobilesubstrate (>= 0.9.5000) | ellekit (>= 0.1)

@@ -1,0 +1,15 @@
+#!/bin/sh
+# LibraryMove postrm：卸载(remove) / 清除配置(purge)后清理本插件写入 /var/mobile 的
+# 运行时残留，保证重装如同首次安装、无残留；升级(upgrade 等其它阶段)不执行清理。
+# 仅删除本插件自己的固定路径，不使用通配符、不拼接外部变量，绝不触碰其它插件文件。
+
+case "$1" in
+    remove|purge)
+        rm -f /var/mobile/Library/Preferences/com.axs.librarymove.plist
+        rm -f /var/mobile/Library/AxsLibraryMove.log
+        rm -f /var/mobile/Library/AxsLibraryMove.ctor
+        rm -f /var/mobile/Library/AxsLibraryMove.install.log
+        ;;
+esac
+
+exit 0
