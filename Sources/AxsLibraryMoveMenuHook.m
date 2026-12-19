@@ -60,7 +60,7 @@ static id axs_librarymove_repConfig(id self, SEL _cmd, id interaction, CGPoint l
         NSString *bidCopy = [bid copy];
         for (id cat in cats) {
             NSString *title = [AxsLibraryMoveMap axs_librarymove_displayNameOfCategory:cat];
-            if (!title.length) title = @"未命名";
+            if (!title.length) title = @"Untitled";
             id catKey = cat;
             UIAction *action = [UIAction actionWithTitle:title image:nil identifier:nil
                 handler:^(UIAction *_Nonnull action) {
@@ -73,7 +73,7 @@ static id axs_librarymove_repConfig(id self, SEL _cmd, id interaction, CGPoint l
             }];
             [actions addObject:action];
         }
-        UIMenu *moveMenu = [UIMenu menuWithTitle:@"移动到…" children:actions];
+        UIMenu *moveMenu = [UIMenu menuWithTitle:@"Move to" children:actions];
         axs_librarymove_syncLog(@"[cfg] actions built count=%lu", (unsigned long)actions.count);
 
         UIContextMenuConfiguration *newCfg =
